@@ -63,6 +63,29 @@ def _preload():
         log.warning("NemotronGlue: torch still cannot find NVRTC: %r", e)
 
 
+def _set_cuda_home():
+    """torch's NVRTC helper calls cpp_extension.include_paths("cuda"), which raises OSError when CUDA_HOME is unset (no CUDA
+    toolkit on the runner, only pip packages). Point it at the pip layout that carries the headers (cuda_fp16.h etc.)."""
+    import torch.utils.cpp_extension as ce
+    if ce.CUDA_HOME and os.path.isdir(os.path.join(ce.CUDA_HOME, "include")):
+        log.info("NemotronGlue: CUDA_HOME already %s", ce.CUDA_HOME)
+        return
+    roots = []
+    try:
+        roots += site.getsitepackages()
+    except Exception:
+        pass
+    roots += [p for p in sys.path if p.endswith("site-packages")]
+    for r in roots:
+        for hdr in sorted(glob.glob(os.path.join(r, "nvidia", "*", "include", "cuda_fp16.h"))):
+            home = os.path.dirname(os.path.dirname(hdr))
+            ce.CUDA_HOME = home
+            os.environ["CUDA_HOME"] = home
+            log.info("NemotronGlue: CUDA_HOME set to %s", home)
+            return
+    log.warning("NemotronGlue: no nvidia/*/include/cuda_fp16.h found; CUDA_HOME stays unset (pip nvidia-cuda-runtime missing?)")
+
+
 def _probe():
     """Run the pack's own availability test but WITHOUT its blanket except, so the real reason is in the log."""
     import importlib.util
@@ -96,6 +119,10 @@ try:
     _preload()
 except Exception as e:  # never break ComfyUI startup
     log.warning("NemotronGlue: preload failed: %r", e)
+try:
+    _set_cuda_home()
+except Exception as e:
+    log.warning("NemotronGlue: CUDA_HOME fix failed: %r", e)
 try:
     _probe()
 except Exception as e:
