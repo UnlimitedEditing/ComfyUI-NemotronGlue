@@ -63,7 +63,40 @@ def _preload():
         log.warning("NemotronGlue: torch still cannot find NVRTC: %r", e)
 
 
+def _probe():
+    """Run the pack's own availability test but WITHOUT its blanket except, so the real reason is in the log."""
+    import importlib.util
+    import traceback
+    import torch
+    if not torch.cuda.is_available():
+        log.warning("NemotronGlue probe: no CUDA device")
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(os.path.dirname(here), "ComfyUI-Nemotron-Image", "nemotron_image", "kernels.py")
+    log.info("NemotronGlue probe: torch %s cuda %s, kernels at %s (exists=%s)", torch.__version__, torch.version.cuda, path,
+             os.path.isfile(path))
+    try:
+        # trivial kernel first: separates 'NVRTC cannot compile at all' from 'the pack's source fails'
+        torch.cuda._compile_kernel('extern "C" __global__ void k(float* x){ x[0] = 1.0f; }', "k", nvcc_options=["-std=c++17"])
+        log.info("NemotronGlue probe: trivial NVRTC kernel compiled OK")
+    except Exception:
+        log.warning("NemotronGlue probe: trivial kernel FAILED: %s", traceback.format_exc())
+    if os.path.isfile(path):
+        try:
+            spec = importlib.util.spec_from_file_location("_nemotron_kernels_probe", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod._kernel("dense", torch.cuda.current_device(), mod._defines())
+            log.info("NemotronGlue probe: pack kernel 'dense' compiled OK")
+        except Exception:
+            log.warning("NemotronGlue probe: pack kernel 'dense' FAILED: %s", traceback.format_exc())
+
+
 try:
     _preload()
 except Exception as e:  # never break ComfyUI startup
     log.warning("NemotronGlue: preload failed: %r", e)
+try:
+    _probe()
+except Exception as e:
+    log.warning("NemotronGlue probe crashed: %r", e)
